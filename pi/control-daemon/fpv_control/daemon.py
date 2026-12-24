@@ -142,6 +142,10 @@ class ControlDaemon:
         self._last_reject_log = 0.0
         self._rejected_since_log = 0
         self._udp_retry_at = 0.0
+        # When the relay was last heard on the current socket (or, before that,
+        # when the socket was opened).
+        self._udp_last_heard = 0.0
+        self._relay_silent = False
         self._serial_retry_at = 0.0
 
     # ------------------------------------------------------------------
@@ -162,6 +166,7 @@ class ControlDaemon:
 
         while self._running:
             now = self._clock()
+            self._close_udp_if_silent(now)
             self._ensure_udp(now)
             self._ensure_serial(now)
 
@@ -255,7 +260,40 @@ class ControlDaemon:
             return
 
         self._udp = sock
-        logger.info("UDP link ready, relay address %s:%d", address[0], address[1])
+        self._udp_last_heard = now
+        # Stay quiet while cycling the socket during a long relay outage.
+        logger.log(
+            logging.DEBUG if self._relay_silent else logging.INFO,
+            "UDP link ready, relay address %s:%d (from %s)",
+            address[0],
+            address[1],
+            sock.getsockname()[0],
+        )
+
+    def _close_udp_if_silent(self, now: float) -> None:
+        """Drop a socket the relay has stopped answering on.
+
+        connect() pins the socket to the source address that was right at that
+        moment. If it ran before the VPN interface was up, every datagram
+        leaves with an address the relay cannot answer, and no error is ever
+        raised. Reopening makes the kernel choose the source address again.
+        """
+        if self._udp is None or (now - self._udp_last_heard) <= self._config.relay_silence_timeout_s:
+            return
+
+        if not self._relay_silent:
+            logger.warning(
+                "No reply from the relay for %.0f s; reopening the UDP link until it answers",
+                self._config.relay_silence_timeout_s,
+            )
+            self._relay_silent = True
+        self._close_udp()
+
+    def _note_relay_heard(self, now: float) -> None:
+        self._udp_last_heard = now
+        if self._relay_silent:
+            logger.info("Relay is answering again")
+            self._relay_silent = False
 
     def _drain_udp(self) -> None:
         sock = self._udp
@@ -276,7 +314,9 @@ class ControlDaemon:
                 self._close_udp()
                 break
 
-            if self.handle_datagram(datagram, self._clock()):
+            received_at = self._clock()
+            self._note_relay_heard(received_at)
+            if self.handle_datagram(datagram, received_at):
                 newest_accepted = True
 
         if newest_accepted:

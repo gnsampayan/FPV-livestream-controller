@@ -19,6 +19,9 @@ class Config:
     relay_host: str
     relay_port: int
     auth_key: bytes
+    # The relay pings several times per second. Reopen the UDP socket after
+    # this much silence so it picks up the current route and source address.
+    relay_silence_timeout_s: float
 
     serial_port: str
     serial_baud: int
@@ -66,6 +69,7 @@ def load_config(env: Mapping[str, str] | None = None) -> Config:
         relay_host=relay_host,
         relay_port=_read_int(source, "CONTROL_RELAY_PORT", 3002, 1, 65535),
         auth_key=auth_token.encode("utf-8"),
+        relay_silence_timeout_s=5.0,
         serial_port=source.get("SERIAL_PORT", "/dev/fpv-arduino"),
         serial_baud=_read_int(source, "SERIAL_BAUD", 500000, 9600, 2000000),
         serial_reopen_interval_s=1.0,
