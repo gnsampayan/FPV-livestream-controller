@@ -1,7 +1,12 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 /** Number of keyboard presses needed to move a servo from center to full travel. */
 export const KEYBOARD_SERVO_STEPS = 5;
+
+/** Wait after the first servo step before hold-to-repeat begins. */
+const SERVO_HOLD_DELAY_MS = 350;
+/** Interval between extra servo steps while a servo key stays held. */
+const SERVO_HOLD_INTERVAL_MS = 180;
 
 interface KeyboardState {
   forward: boolean;
@@ -96,16 +101,60 @@ function isDriveActive(state: KeyboardState): boolean {
  *  - W/S hold to drive forward / reverse, Space brakes.
  *  - A/D step steering by 1/5 of full travel per press and keep that angle.
  *  - Arrow keys step the camera servos the same way.
+ *  - Holding a servo key keeps stepping after a short delay.
  *
- * Servo keys ignore OS key-repeat so one physical press is one increment.
  * Drive and camera axes stay independent so the camera can pan while driving.
  */
 export function useKeyboardControls(enabled: boolean = true): UseKeyboardControlsReturn {
   const [keys, setKeys] = useState<KeyboardState>(EMPTY_STATE);
+  const heldServoKeysRef = useRef<Set<string>>(new Set());
+  const holdDelayTimerRef = useRef<number | null>(null);
+  const holdIntervalTimerRef = useRef<number | null>(null);
+
+  const clearServoHoldTimers = useCallback(() => {
+    if (holdDelayTimerRef.current !== null) {
+      window.clearTimeout(holdDelayTimerRef.current);
+      holdDelayTimerRef.current = null;
+    }
+    if (holdIntervalTimerRef.current !== null) {
+      window.clearInterval(holdIntervalTimerRef.current);
+      holdIntervalTimerRef.current = null;
+    }
+  }, []);
+
+  const applyHeldServoSteps = useCallback(() => {
+    if (heldServoKeysRef.current.size === 0) return;
+    setKeys((prev) => {
+      let next = prev;
+      heldServoKeysRef.current.forEach((heldKey) => {
+        next = applyServoKey(next, heldKey);
+      });
+      return next;
+    });
+  }, []);
+
+  const startServoHoldRepeat = useCallback(() => {
+    if (holdDelayTimerRef.current !== null || holdIntervalTimerRef.current !== null) {
+      return;
+    }
+    holdDelayTimerRef.current = window.setTimeout(() => {
+      holdDelayTimerRef.current = null;
+      applyHeldServoSteps();
+      holdIntervalTimerRef.current = window.setInterval(applyHeldServoSteps, SERVO_HOLD_INTERVAL_MS);
+    }, SERVO_HOLD_DELAY_MS);
+  }, [applyHeldServoSteps]);
+
+  const stopServoHoldIfIdle = useCallback(() => {
+    if (heldServoKeysRef.current.size === 0) {
+      clearServoHoldTimers();
+    }
+  }, [clearServoHoldTimers]);
 
   const reset = useCallback(() => {
+    heldServoKeysRef.current.clear();
+    clearServoHoldTimers();
     setKeys(EMPTY_STATE);
-  }, []);
+  }, [clearServoHoldTimers]);
 
   const handleKeyDown = useCallback((event: KeyboardEvent) => {
     if (!enabled) return;
@@ -120,21 +169,29 @@ export function useKeyboardControls(enabled: boolean = true): UseKeyboardControl
     event.preventDefault();
 
     if (isServoKey(key)) {
-      // One increment per physical press; ignore auto-repeat while held.
+      // Ignore OS auto-repeat; hold-to-repeat is handled by our own timer.
       if (event.repeat) return;
+      if (heldServoKeysRef.current.has(key)) return;
+      heldServoKeysRef.current.add(key);
       setKeys((prev) => applyServoKey(prev, key));
+      startServoHoldRepeat();
       return;
     }
 
     setKeys((prev) => applyHoldKey(prev, key, true));
-  }, [enabled]);
+  }, [enabled, startServoHoldRepeat]);
 
   const handleKeyUp = useCallback((event: KeyboardEvent) => {
     if (!enabled) return;
     const key = event.key.toLowerCase();
+    if (isServoKey(key)) {
+      heldServoKeysRef.current.delete(key);
+      stopServoHoldIfIdle();
+      return;
+    }
     if (!isHoldKey(key)) return;
     setKeys((prev) => applyHoldKey(prev, key, false));
-  }, [enabled]);
+  }, [enabled, stopServoHoldIfIdle]);
 
   const handleBlur = useCallback(() => {
     reset();
@@ -152,8 +209,10 @@ export function useKeyboardControls(enabled: boolean = true): UseKeyboardControl
       window.removeEventListener('keydown', handleKeyDown);
       window.removeEventListener('keyup', handleKeyUp);
       window.removeEventListener('blur', handleBlur);
+      heldServoKeysRef.current.clear();
+      clearServoHoldTimers();
     };
-  }, [enabled, handleKeyDown, handleKeyUp, handleBlur, reset]);
+  }, [enabled, handleKeyDown, handleKeyUp, handleBlur, reset, clearServoHoldTimers]);
 
   const steer = stepToAxis(keys.steerStep);
   const throttle = keys.forward === keys.backward ? 0 : keys.forward ? 1 : -1;

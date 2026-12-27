@@ -114,7 +114,7 @@ export function ControlDisplay({
                 <div className="flex justify-center">
                     <div className="key-hint px-4">SPACE</div>
                 </div>
-                <div className="text-center text-[10px] text-gray-600">S REVERSE · A/D 5 STEPS · SPACE BRAKE</div>
+                <div className="text-center text-[10px] text-gray-600">S REVERSE · A/D HOLD TO STEP · SPACE BRAKE</div>
 
                 {/* Key hints: camera */}
                 <div className="grid grid-cols-3 gap-1 pt-2">
@@ -125,7 +125,7 @@ export function ControlDisplay({
                     <div className="key-hint justify-self-center">↓</div>
                     <div className="key-hint justify-self-center">→</div>
                 </div>
-                <div className="text-center text-[10px] text-gray-600">CAMERA · 5 STEPS</div>
+                <div className="text-center text-[10px] text-gray-600">CAMERA · HOLD TO STEP</div>
             </div>
         </div>
     );
