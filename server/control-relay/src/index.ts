@@ -11,6 +11,15 @@ import {
   computeRttMs,
   parseTelemetryDatagram,
 } from './udpProtocol';
+import {
+  ClaimAttemptState,
+  createClaimAttemptState,
+  credentialsMatch,
+  isClaimLocked,
+  isCredentialField,
+  recordClaimFailure,
+  recordClaimSuccess,
+} from './masterAuth';
 
 /*
  * Control relay.
@@ -56,11 +65,23 @@ interface AuthMessage {
   clientType: 'browser';
 }
 
+interface ClaimControlMessage {
+  type: 'claim_control';
+  username: string;
+  password: string;
+}
+
+interface ReleaseControlMessage {
+  type: 'release_control';
+}
+
 interface StatusMessage {
   type: 'status';
   piConnected: boolean;
   browserClients: number;
   latency?: number;
+  controllerPresent: boolean;
+  youAreController: boolean;
 }
 
 interface ArduinoLink {
@@ -88,15 +109,38 @@ interface AuthSuccessMessage {
   type: 'auth_success';
 }
 
-type IncomingMessage = AuthMessage | ControlCommand;
-type OutgoingMessage = StatusMessage | TelemetryMessage | ErrorMessage | AuthSuccessMessage;
+interface ControlGrantedMessage {
+  type: 'control_granted';
+}
+
+interface ControlDeniedMessage {
+  type: 'control_denied';
+  reason: string;
+}
+
+interface ControlReleasedMessage {
+  type: 'control_released';
+}
+
+type IncomingMessage = AuthMessage | ControlCommand | ClaimControlMessage | ReleaseControlMessage;
+type OutgoingMessage =
+  | StatusMessage
+  | TelemetryMessage
+  | ErrorMessage
+  | AuthSuccessMessage
+  | ControlGrantedMessage
+  | ControlDeniedMessage
+  | ControlReleasedMessage;
 
 interface Client {
   id: string;
   socket: WebSocket;
   authenticated: boolean;
+  isController: boolean;
+  remoteAddress: string;
   lastPing: number;
   lastNotConnectedNoticeAt: number;
+  claimAttempts: ClaimAttemptState;
 }
 
 interface PiLink {
@@ -109,9 +153,18 @@ interface PiLink {
 
 // State
 const clients = new Map<string, Client>();
+const claimAttemptsByIp = new Map<string, ClaimAttemptState>();
 let piLink: PiLink | null = null;
 let lastReportedPiAlive = false;
 let outboundSeq = 0;
+let masterClientId: string | null = null;
+
+const NEUTRAL_CHANNELS: ControlChannels = {
+  throttle: 0,
+  steer: 0,
+  camYaw: 0,
+  camPitch: 0,
+};
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -119,6 +172,14 @@ let outboundSeq = 0;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
+}
+
+function readClientIp(request: http.IncomingMessage): string {
+  const realIp = request.headers['x-real-ip'];
+  if (typeof realIp === 'string' && realIp.length > 0) {
+    return realIp;
+  }
+  return request.socket.remoteAddress ?? 'unknown';
 }
 
 function readNumber(value: unknown, fallback: number): number {
@@ -178,16 +239,51 @@ function broadcastToBrowsers(message: OutgoingMessage): void {
 function broadcastStatus(): void {
   const alive = isPiAlive();
   lastReportedPiAlive = alive;
+  const controllerPresent = masterClientId !== null;
 
-  const status: StatusMessage = {
-    type: 'status',
-    piConnected: alive,
-    browserClients: getBrowserClientCount(),
-  };
-  if (alive && piLink && piLink.rttMs !== null) {
-    status.latency = piLink.rttMs;
+  clients.forEach((client) => {
+    if (!client.authenticated || client.socket.readyState !== WebSocket.OPEN) {
+      return;
+    }
+    const status: StatusMessage = {
+      type: 'status',
+      piConnected: alive,
+      browserClients: getBrowserClientCount(),
+      controllerPresent,
+      youAreController: client.isController,
+    };
+    if (alive && piLink && piLink.rttMs !== null) {
+      status.latency = piLink.rttMs;
+    }
+    sendTo(client, status);
+  });
+}
+
+function getIpClaimState(ip: string): ClaimAttemptState {
+  return claimAttemptsByIp.get(ip) ?? createClaimAttemptState();
+}
+
+function setIpClaimState(ip: string, state: ClaimAttemptState): void {
+  claimAttemptsByIp.set(ip, state);
+}
+
+function stopVehicle(): void {
+  sendControlToPi(NEUTRAL_CHANNELS);
+}
+
+function releaseMaster(client: Client | null, notifyClient: boolean): void {
+  if (client !== null) {
+    client.isController = false;
+    if (notifyClient) {
+      sendTo(client, { type: 'control_released' });
+    }
   }
-  broadcastToBrowsers(status);
+  if (masterClientId !== null && (client === null || client.id === masterClientId)) {
+    masterClientId = null;
+    stopVehicle();
+    console.log('[INFO] Master control released');
+  }
+  broadcastStatus();
 }
 
 // ---------------------------------------------------------------------------
@@ -243,6 +339,21 @@ function parseClientMessage(data: RawData): IncomingMessage | null {
     };
   }
 
+  if (parsed.type === 'claim_control') {
+    if (!isCredentialField(parsed.username) || !isCredentialField(parsed.password)) {
+      return null;
+    }
+    return {
+      type: 'claim_control',
+      username: parsed.username,
+      password: parsed.password,
+    };
+  }
+
+  if (parsed.type === 'release_control') {
+    return { type: 'release_control' };
+  }
+
   return null;
 }
 
@@ -263,6 +374,16 @@ function handleMessage(client: Client, data: RawData): void {
     return;
   }
 
+  if (message.type === 'claim_control') {
+    handleClaimControl(client, message);
+    return;
+  }
+
+  if (message.type === 'release_control') {
+    handleReleaseControl(client);
+    return;
+  }
+
   handleControlCommand(client, message);
 }
 
@@ -274,10 +395,59 @@ function handleAuth(client: Client, message: AuthMessage): void {
   }
 
   client.authenticated = true;
-  console.log(`[INFO] Browser connected: ${client.id}`);
+  client.isController = false;
+  console.log(`[INFO] Browser connected as viewer: ${client.id}`);
 
   sendTo(client, { type: 'auth_success' });
   broadcastStatus();
+}
+
+function denyClaim(client: Client, reason: string): void {
+  sendTo(client, { type: 'control_denied', reason });
+}
+
+function handleClaimControl(client: Client, message: ClaimControlMessage): void {
+  const now = Date.now();
+  const ipState = getIpClaimState(client.remoteAddress);
+
+  if (isClaimLocked(client.claimAttempts, now) || isClaimLocked(ipState, now)) {
+    denyClaim(client, 'Too many failed attempts. Try again later.');
+    return;
+  }
+
+  if (client.isController && masterClientId === client.id) {
+    sendTo(client, { type: 'control_granted' });
+    return;
+  }
+
+  if (masterClientId !== null && masterClientId !== client.id) {
+    denyClaim(client, 'Control is already held by another operator.');
+    return;
+  }
+
+  if (!credentialsMatch(message.username, message.password)) {
+    client.claimAttempts = recordClaimFailure(client.claimAttempts, now);
+    setIpClaimState(client.remoteAddress, recordClaimFailure(ipState, now));
+    console.log(`[WARN] Failed master login from ${client.remoteAddress}`);
+    denyClaim(client, 'Invalid username or password.');
+    return;
+  }
+
+  client.claimAttempts = recordClaimSuccess();
+  setIpClaimState(client.remoteAddress, recordClaimSuccess());
+  client.isController = true;
+  masterClientId = client.id;
+  console.log(`[INFO] Master control granted to ${client.id}`);
+  sendTo(client, { type: 'control_granted' });
+  broadcastStatus();
+}
+
+function handleReleaseControl(client: Client): void {
+  if (!client.isController || masterClientId !== client.id) {
+    sendTo(client, { type: 'control_released' });
+    return;
+  }
+  releaseMaster(client, true);
 }
 
 /**
@@ -289,6 +459,10 @@ function handleAuth(client: Client, message: AuthMessage): void {
  * there rather than replayed.
  */
 function handleControlCommand(client: Client, command: ControlCommand): void {
+  if (!client.isController || masterClientId !== client.id) {
+    return;
+  }
+
   const steer = clamp(command.steer, -1, 1);
   const throttle = clamp(command.throttle, -1, 1);
   const brake = clamp(command.brake ?? 0, 0, 1);
@@ -322,8 +496,11 @@ wss.on('connection', (socket: WebSocket, request: http.IncomingMessage) => {
     id: clientId,
     socket,
     authenticated: false,
+    isController: false,
+    remoteAddress: readClientIp(request),
     lastPing: Date.now(),
     lastNotConnectedNoticeAt: 0,
+    claimAttempts: createClaimAttemptState(),
   };
 
   clients.set(clientId, client);
@@ -339,7 +516,12 @@ wss.on('connection', (socket: WebSocket, request: http.IncomingMessage) => {
 
   socket.on('close', (code: number, reason: Buffer) => {
     console.log(`[INFO] Client disconnected: ${clientId} (code: ${code}, reason: ${reason.toString()})`);
+    const wasMaster = client.isController && masterClientId === client.id;
     clients.delete(clientId);
+    if (wasMaster) {
+      releaseMaster(client, false);
+      return;
+    }
     broadcastStatus();
   });
 
@@ -451,7 +633,6 @@ const heartbeatTimer = setInterval(() => {
     if (now - client.lastPing > HEARTBEAT_INTERVAL_MS * 2) {
       console.log(`[WARN] Client ${id} timed out, closing connection`);
       client.socket.terminate();
-      clients.delete(id);
     } else if (client.socket.readyState === WebSocket.OPEN) {
       client.socket.ping();
     }

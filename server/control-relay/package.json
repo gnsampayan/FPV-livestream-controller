@@ -7,7 +7,7 @@
 		"build": "tsc",
 		"start": "node dist/index.js",
 		"dev": "ts-node src/index.ts",
-		"test": "tsc && node --test dist/udpProtocol.test.js",
+		"test": "tsc && node --test dist/udpProtocol.test.js dist/masterAuth.test.js",
 		"lint": "eslint src/**/*.ts"
 	},
 	"dependencies": {

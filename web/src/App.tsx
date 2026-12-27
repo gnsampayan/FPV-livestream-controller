@@ -5,6 +5,7 @@ import { StatusPanel } from './components/StatusPanel';
 import { ControlDisplay } from './components/ControlDisplay';
 import { MicButton } from './components/MicButton';
 import { CollapsiblePanel } from './components/CollapsiblePanel';
+import { ControlAccess } from './components/ControlAccess';
 import { useControlSocket } from './hooks/useControlSocket';
 import { useKeyboardControls } from './hooks/useKeyboardControls';
 import { useGamepad } from './hooks/useGamepad';
@@ -58,10 +59,6 @@ function App() {
 
     const lastControlTime = useRef(0);
 
-    // Input sources. All are disabled when the tab isn't visible (safety).
-    const keyboard = useKeyboardControls(tabVisible);
-    const gamepad = useGamepad(tabVisible);
-
     // Stable callbacks so useControlSocket's internal useCallback doesn't
     // change identity on every App render (which would refire the
     // auto-connect effect below and open duplicate WebSockets).
@@ -76,7 +73,13 @@ function App() {
         connectionState: controlState,
         piConnected,
         browserClients,
+        isController,
+        controllerPresent,
+        claimPending,
+        claimError,
         sendControl,
+        claimControl,
+        releaseControl,
         connect: connectControl
     } = useControlSocket({
         url: CONFIG.controlServer,
@@ -85,6 +88,11 @@ function App() {
         onStatus: onControlStatus,
         onError: onControlError,
     });
+
+    // Input sources. Disabled when the tab isn't visible, and for viewers.
+    const driveInputEnabled = tabVisible && isController;
+    const keyboard = useKeyboardControls(driveInputEnabled);
+    const gamepad = useGamepad(driveInputEnabled);
 
     // Browser -> Pi push-to-talk audio. We only spin up the AudioBridge
     // session once the Pi is reachable so we don't waste a Janus session
@@ -159,7 +167,7 @@ function App() {
                 camYaw !== 0 || camPitch !== 0;
             const anyActive = gamepad.isActive || keyboard.isActive || anyInput;
 
-            if (anyActive) {
+            if (isController && anyActive) {
                 sendControl(steer, throttle, brake, camYaw, camPitch);
                 lastControlTime.current = now;
             }
@@ -180,7 +188,7 @@ function App() {
         }, 1000 / CONFIG.controlRate);
 
         return () => clearInterval(interval);
-    }, [keyboard, gamepad, joystickInput, sendControl]);
+    }, [keyboard, gamepad, joystickInput, sendControl, isController]);
 
     // Handle tab visibility (safety feature)
     useEffect(() => {
@@ -212,7 +220,8 @@ function App() {
     const inputSource = liveControl.source;
 
     const isControlReady = controlState === 'connected' && piConnected;
-    const touchControlsEnabled = isControlReady && tabVisible;
+    const canDrive = isControlReady && tabVisible && isController;
+    const touchControlsEnabled = canDrive;
 
     // Telemetry is only meaningful while the Pi is talking to us; don't show
     // the last-known values as if they were live after the link drops.
@@ -227,7 +236,11 @@ function App() {
     }, [touchControlsEnabled]);
 
     const controlInactiveLabel = controlState !== 'connected' ? 'RELAY OFFLINE' : 'PI OFFLINE';
-    const touchInactiveLabel = !isControlReady ? controlInactiveLabel : 'TAB INACTIVE';
+    const touchInactiveLabel = !isControlReady
+        ? controlInactiveLabel
+        : !isController
+            ? 'VIEWER'
+            : 'TAB INACTIVE';
     const micReady =
         audioBridge.connectionState === 'connected' && audioBridge.joined && tabVisible;
     const micInactiveLabel = !tabVisible
@@ -246,6 +259,16 @@ function App() {
                     </h1>
 
                     <div className="flex items-center gap-4">
+                        <ControlAccess
+                            connected={controlState === 'connected'}
+                            isController={isController}
+                            controllerPresent={controllerPresent}
+                            claimPending={claimPending}
+                            claimError={claimError}
+                            onClaim={claimControl}
+                            onRelease={releaseControl}
+                        />
+
                         {/* Warning when tab not visible */}
                         {!tabVisible && (
                             <div className="flex items-center gap-2 px-3 py-1 bg-fpv-danger/20 border border-fpv-danger rounded">
@@ -339,8 +362,8 @@ function App() {
                     {/* Control display */}
                     <CollapsiblePanel
                         title="Control Input"
-                        active={isControlReady}
-                        inactiveLabel={controlInactiveLabel}
+                        active={canDrive}
+                        inactiveLabel={!isController && isControlReady ? 'VIEWER' : controlInactiveLabel}
                     >
                         <ControlDisplay
                             steer={currentSteer}
@@ -394,6 +417,8 @@ function App() {
                     <div className="panel">
                         <div className="panel-header text-fpv-warning">Safety</div>
                         <div className="p-3 text-xs text-gray-400 space-y-2">
+                            <p>• Everyone starts as a viewer</p>
+                            <p>• Only one logged-in master can drive</p>
                             <p>• Controls stop when tab loses focus</p>
                             <p>• 250ms deadman timeout on Pi</p>
                             <p>• Use physical kill switch for emergencies</p>

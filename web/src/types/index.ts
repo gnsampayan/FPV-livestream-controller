@@ -23,12 +23,24 @@ export interface AuthMessage {
   clientType: 'browser';
 }
 
+export interface ClaimControlMessage {
+  type: 'claim_control';
+  username: string;
+  password: string;
+}
+
+export interface ReleaseControlMessage {
+  type: 'release_control';
+}
+
 // Status update from server
 export interface StatusMessage {
   type: 'status';
   piConnected: boolean;
   browserClients: number;
   latency?: number;
+  controllerPresent?: boolean;
+  youAreController?: boolean;
 }
 
 // Telemetry from Pi
@@ -68,8 +80,28 @@ export interface AuthSuccessMessage {
   type: 'auth_success';
 }
 
+export interface ControlGrantedMessage {
+  type: 'control_granted';
+}
+
+export interface ControlDeniedMessage {
+  type: 'control_denied';
+  reason: string;
+}
+
+export interface ControlReleasedMessage {
+  type: 'control_released';
+}
+
 // Union type for all incoming messages
-export type ServerMessage = StatusMessage | TelemetryMessage | ErrorMessage | AuthSuccessMessage;
+export type ServerMessage =
+  | StatusMessage
+  | TelemetryMessage
+  | ErrorMessage
+  | AuthSuccessMessage
+  | ControlGrantedMessage
+  | ControlDeniedMessage
+  | ControlReleasedMessage;
 
 // Connection state
 export type ConnectionState = 'disconnected' | 'connecting' | 'connected' | 'error';

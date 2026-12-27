@@ -1,11 +1,13 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
-import type { 
-  ControlCommand, 
-  AuthMessage, 
-  ServerMessage, 
-  StatusMessage, 
+import type {
+  ControlCommand,
+  AuthMessage,
+  ClaimControlMessage,
+  ReleaseControlMessage,
+  ServerMessage,
+  StatusMessage,
   TelemetryMessage,
-  ConnectionState 
+  ConnectionState
 } from '../types';
 
 // A control message is ~100 bytes; more than a few queued means the uplink
@@ -24,6 +26,10 @@ interface UseControlSocketReturn {
   connectionState: ConnectionState;
   piConnected: boolean;
   browserClients: number;
+  isController: boolean;
+  controllerPresent: boolean;
+  claimPending: boolean;
+  claimError: string | null;
   sendControl: (
     steer: number,
     throttle: number,
@@ -33,6 +39,8 @@ interface UseControlSocketReturn {
     /** Bypass the backlog guard. Use for safety commands (e.g. stop). */
     force?: boolean
   ) => void;
+  claimControl: (username: string, password: string) => void;
+  releaseControl: () => void;
   connect: () => void;
   disconnect: () => void;
 }
@@ -47,10 +55,20 @@ export function useControlSocket({
   const [connectionState, setConnectionState] = useState<ConnectionState>('disconnected');
   const [piConnected, setPiConnected] = useState(false);
   const [browserClients, setBrowserClients] = useState(0);
-  
+  const [isController, setIsController] = useState(false);
+  const [controllerPresent, setControllerPresent] = useState(false);
+  const [claimPending, setClaimPending] = useState(false);
+  const [claimError, setClaimError] = useState<string | null>(null);
+
   const wsRef = useRef<WebSocket | null>(null);
   const reconnectTimeoutRef = useRef<number | null>(null);
   const reconnectAttempts = useRef(0);
+  const isControllerRef = useRef(false);
+
+  const setControllerState = useCallback((next: boolean) => {
+    isControllerRef.current = next;
+    setIsController(next);
+  }, []);
 
   const clearReconnectTimeout = useCallback(() => {
     if (reconnectTimeoutRef.current) {
@@ -63,7 +81,7 @@ export function useControlSocket({
     clearReconnectTimeout();
     const delay = Math.min(1000 * Math.pow(2, reconnectAttempts.current), 30000);
     reconnectAttempts.current++;
-    
+
     reconnectTimeoutRef.current = window.setTimeout(() => {
       if (connectionState !== 'connected') {
         connect();
@@ -83,7 +101,7 @@ export function useControlSocket({
     }
 
     setConnectionState('connecting');
-    
+
     try {
       const ws = new WebSocket(url);
       wsRef.current = ws;
@@ -91,8 +109,8 @@ export function useControlSocket({
       ws.onopen = () => {
         console.log('[Control] WebSocket connected');
         reconnectAttempts.current = 0;
-        
-        // Send authentication
+
+        // Send authentication. Every browser starts as a viewer.
         const authMsg: AuthMessage = {
           type: 'auth',
           token,
@@ -104,23 +122,47 @@ export function useControlSocket({
       ws.onmessage = (event) => {
         try {
           const msg = JSON.parse(event.data) as ServerMessage;
-          
+
           switch (msg.type) {
             case 'auth_success':
               setConnectionState('connected');
-              console.log('[Control] Authenticated');
+              setControllerState(false);
+              setClaimPending(false);
+              console.log('[Control] Authenticated as viewer');
               break;
-              
+
             case 'status':
               setPiConnected(msg.piConnected);
               setBrowserClients(msg.browserClients);
+              setControllerPresent(msg.controllerPresent === true);
+              if (msg.youAreController !== undefined) {
+                setControllerState(msg.youAreController);
+              }
               onStatus?.(msg);
               break;
-              
+
             case 'telemetry':
               onTelemetry?.(msg);
               break;
-              
+
+            case 'control_granted':
+              setControllerState(true);
+              setControllerPresent(true);
+              setClaimPending(false);
+              setClaimError(null);
+              break;
+
+            case 'control_denied':
+              setControllerState(false);
+              setClaimPending(false);
+              setClaimError(msg.reason);
+              break;
+
+            case 'control_released':
+              setControllerState(false);
+              setClaimPending(false);
+              break;
+
             case 'error':
               console.error('[Control] Server error:', msg.message);
               onError?.(msg.message);
@@ -140,8 +182,11 @@ export function useControlSocket({
         console.log('[Control] WebSocket closed:', event.code, event.reason);
         setConnectionState('disconnected');
         setPiConnected(false);
+        setControllerState(false);
+        setControllerPresent(false);
+        setClaimPending(false);
         wsRef.current = null;
-        
+
         // Auto-reconnect unless intentionally closed
         if (event.code !== 1000) {
           scheduleReconnect();
@@ -152,7 +197,7 @@ export function useControlSocket({
       setConnectionState('error');
       scheduleReconnect();
     }
-  }, [url, token, onStatus, onTelemetry, onError, scheduleReconnect]);
+  }, [url, token, onStatus, onTelemetry, onError, scheduleReconnect, setControllerState]);
 
   const disconnect = useCallback(() => {
     clearReconnectTimeout();
@@ -161,7 +206,9 @@ export function useControlSocket({
       wsRef.current = null;
     }
     setConnectionState('disconnected');
-  }, [clearReconnectTimeout]);
+    setControllerState(false);
+    setControllerPresent(false);
+  }, [clearReconnectTimeout, setControllerState]);
 
   const sendControl = useCallback((
     steer: number,
@@ -172,7 +219,7 @@ export function useControlSocket({
     force = false
   ) => {
     const socket = wsRef.current;
-    if (socket?.readyState !== WebSocket.OPEN) {
+    if (socket?.readyState !== WebSocket.OPEN || !isControllerRef.current) {
       return;
     }
 
@@ -198,6 +245,32 @@ export function useControlSocket({
     socket.send(JSON.stringify(command));
   }, []);
 
+  const claimControl = useCallback((username: string, password: string) => {
+    const socket = wsRef.current;
+    if (socket?.readyState !== WebSocket.OPEN) {
+      setClaimError('Not connected to the control relay.');
+      return;
+    }
+
+    const message: ClaimControlMessage = {
+      type: 'claim_control',
+      username,
+      password,
+    };
+    setClaimPending(true);
+    setClaimError(null);
+    socket.send(JSON.stringify(message));
+  }, []);
+
+  const releaseControl = useCallback(() => {
+    const socket = wsRef.current;
+    if (socket?.readyState !== WebSocket.OPEN) {
+      return;
+    }
+    const message: ReleaseControlMessage = { type: 'release_control' };
+    socket.send(JSON.stringify(message));
+  }, []);
+
   // Cleanup on unmount
   useEffect(() => {
     return () => {
@@ -212,9 +285,14 @@ export function useControlSocket({
     connectionState,
     piConnected,
     browserClients,
+    isController,
+    controllerPresent,
+    claimPending,
+    claimError,
     sendControl,
+    claimControl,
+    releaseControl,
     connect,
     disconnect
   };
 }
-
