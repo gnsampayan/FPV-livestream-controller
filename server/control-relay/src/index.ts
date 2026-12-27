@@ -44,7 +44,7 @@ interface ControlCommand {
   type: 'control';
   timestamp: number;
   steer: number;     // -1 (full left) to 1 (full right)
-  throttle: number;  //  0 (stop) to 1 (full forward)
+  throttle: number;  // -1 (full reverse) to 1 (full forward)
   brake?: number;    //  0 to 1 (optional)
   camYaw?: number;   // -1 (full left)  to 1 (full right)
   camPitch?: number; // -1 (full down)  to 1 (full up)
@@ -290,7 +290,7 @@ function handleAuth(client: Client, message: AuthMessage): void {
  */
 function handleControlCommand(client: Client, command: ControlCommand): void {
   const steer = clamp(command.steer, -1, 1);
-  const throttle = clamp(command.throttle, 0, 1);
+  const throttle = clamp(command.throttle, -1, 1);
   const brake = clamp(command.brake ?? 0, 0, 1);
   const camYaw = clamp(command.camYaw ?? 0, -1, 1);
   const camPitch = clamp(command.camPitch ?? 0, -1, 1);

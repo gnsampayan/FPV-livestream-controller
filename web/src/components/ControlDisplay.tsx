@@ -40,11 +40,10 @@ export function ControlDisplay({
                         <span className="text-gray-400">Throttle</span>
                         <span className="text-fpv-accent">{(throttle * 100).toFixed(0)}%</span>
                     </div>
-                    <div className="h-4 bg-fpv-panel border border-fpv-border rounded overflow-hidden">
-                        <div
-                            className="h-full bg-gradient-to-r from-fpv-accent/50 to-fpv-accent transition-all duration-75"
-                            style={{ width: `${throttle * 100}%` }}
-                        />
+                    <BipolarBar value={throttle} colorClass="bg-fpv-accent" />
+                    <div className="flex justify-between text-[10px] text-gray-600">
+                        <span>REV</span>
+                        <span>FWD</span>
                     </div>
                 </div>
 
@@ -115,7 +114,7 @@ export function ControlDisplay({
                 <div className="flex justify-center">
                     <div className="key-hint px-4">SPACE</div>
                 </div>
-                <div className="text-center text-[10px] text-gray-600">BRAKE</div>
+                <div className="text-center text-[10px] text-gray-600">S REVERSE · A/D 5 STEPS · SPACE BRAKE</div>
 
                 {/* Key hints: camera */}
                 <div className="grid grid-cols-3 gap-1 pt-2">
@@ -126,7 +125,7 @@ export function ControlDisplay({
                     <div className="key-hint justify-self-center">↓</div>
                     <div className="key-hint justify-self-center">→</div>
                 </div>
-                <div className="text-center text-[10px] text-gray-600">CAMERA</div>
+                <div className="text-center text-[10px] text-gray-600">CAMERA · 5 STEPS</div>
             </div>
         </div>
     );

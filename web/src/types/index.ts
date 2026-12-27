@@ -3,7 +3,7 @@ export interface ControlCommand {
   type: 'control';
   timestamp: number;
   steer: number;     // -1 (full left) to 1 (full right)
-  throttle: number;  //  0 (stop) to 1 (full forward)
+  throttle: number;  // -1 (full reverse) to 1 (full forward)
   brake?: number;    //  0 to 1 (optional)
   camYaw?: number;   // -1 (full left)  to 1 (full right)
   camPitch?: number; // -1 (full down)  to 1 (full up)

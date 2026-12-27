@@ -189,7 +189,7 @@ export function useControlSocket({
       type: 'control',
       timestamp: Date.now(),
       steer: Math.max(-1, Math.min(1, steer)),
-      throttle: Math.max(0, Math.min(1, throttle)),
+      throttle: Math.max(-1, Math.min(1, throttle)),
       brake: brake !== undefined ? Math.max(0, Math.min(1, brake)) : undefined,
       camYaw: camYaw !== undefined ? Math.max(-1, Math.min(1, camYaw)) : undefined,
       camPitch: camPitch !== undefined ? Math.max(-1, Math.min(1, camPitch)) : undefined,
