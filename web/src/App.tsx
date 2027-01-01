@@ -6,10 +6,12 @@ import { ControlDisplay } from './components/ControlDisplay';
 import { MicButton } from './components/MicButton';
 import { CollapsiblePanel } from './components/CollapsiblePanel';
 import { ControlAccess } from './components/ControlAccess';
+import { ServoTrimPanel } from './components/ServoTrimPanel';
 import { useControlSocket } from './hooks/useControlSocket';
 import { useKeyboardControls } from './hooks/useKeyboardControls';
 import { useGamepad } from './hooks/useGamepad';
 import { useAudioBridge } from './hooks/useAudioBridge';
+import { applyServoTrim, useServoTrims } from './hooks/useServoTrims';
 import type { TelemetryMessage, StatusMessage } from './types';
 
 type InputSource = 'gamepad' | 'keyboard' | 'joystick' | 'none';
@@ -93,6 +95,7 @@ function App() {
     const driveInputEnabled = tabVisible && isController;
     const keyboard = useKeyboardControls(driveInputEnabled);
     const gamepad = useGamepad(driveInputEnabled);
+    const { trims, nudgeTrim, resetTrims } = useServoTrims();
 
     // Browser -> Pi push-to-talk audio. We only spin up the AudioBridge
     // session once the Pi is reachable so we don't waste a Janus session
@@ -148,13 +151,19 @@ function App() {
             }
 
             // Camera axes are independent: gamepad right stick, else keyboard arrows,
-            // else the virtual camera joystick.
+            // else the virtual camera joystick. A keyboard step of 0 is a real
+            // center command, so keep using keyboard while those axes are engaged.
             let camYaw: number;
             let camPitch: number;
             if (gamepad.camYaw !== 0 || gamepad.camPitch !== 0) {
                 camYaw = gamepad.camYaw;
                 camPitch = gamepad.camPitch;
-            } else if (keyboard.camYaw !== 0 || keyboard.camPitch !== 0) {
+            } else if (
+                keyboard.camYaw !== 0 ||
+                keyboard.camPitch !== 0 ||
+                keyboard.keys.camYawStep !== 0 ||
+                keyboard.keys.camPitchStep !== 0
+            ) {
                 camYaw = keyboard.camYaw;
                 camPitch = keyboard.camPitch;
             } else {
@@ -162,12 +171,13 @@ function App() {
                 camPitch = joystickInput.camPitch;
             }
 
-            const anyInput =
-                steer !== 0 || throttle !== 0 || brake !== 0 ||
-                camYaw !== 0 || camPitch !== 0;
-            const anyActive = gamepad.isActive || keyboard.isActive || anyInput;
+            // Servos hold position, so center must be commanded explicitly.
+            // Trim shifts that center while full left/right still reach the stops.
+            steer = applyServoTrim(steer, trims.steer);
+            camYaw = applyServoTrim(camYaw, trims.camYaw);
+            camPitch = applyServoTrim(camPitch, trims.camPitch);
 
-            if (isController && anyActive) {
+            if (isController && tabVisible) {
                 sendControl(steer, throttle, brake, camYaw, camPitch);
                 lastControlTime.current = now;
             }
@@ -188,7 +198,7 @@ function App() {
         }, 1000 / CONFIG.controlRate);
 
         return () => clearInterval(interval);
-    }, [keyboard, gamepad, joystickInput, sendControl, isController]);
+    }, [keyboard, gamepad, joystickInput, sendControl, isController, tabVisible, trims]);
 
     // Handle tab visibility (safety feature)
     useEffect(() => {
@@ -329,6 +339,18 @@ function App() {
                             />
                         </CollapsiblePanel>
                         <CollapsiblePanel
+                            title="Servo Trim"
+                            active={driveInputEnabled}
+                            inactiveLabel={touchInactiveLabel}
+                        >
+                            <ServoTrimPanel
+                                trims={trims}
+                                disabled={!driveInputEnabled}
+                                onNudge={nudgeTrim}
+                                onReset={resetTrims}
+                            />
+                        </CollapsiblePanel>
+                        <CollapsiblePanel
                             title="Comms"
                             active={micReady}
                             inactiveLabel={micInactiveLabel}
@@ -388,6 +410,19 @@ function App() {
                                 disabled={!touchControlsEnabled}
                             />
                         </div>
+                    </CollapsiblePanel>
+
+                    <CollapsiblePanel
+                        title="Servo Trim"
+                        active={driveInputEnabled}
+                        inactiveLabel={!isController && isControlReady ? 'VIEWER' : controlInactiveLabel}
+                    >
+                        <ServoTrimPanel
+                            trims={trims}
+                            disabled={!driveInputEnabled}
+                            onNudge={nudgeTrim}
+                            onReset={resetTrims}
+                        />
                     </CollapsiblePanel>
 
                     {/* Push-to-talk. Stays mounted while collapsed so the

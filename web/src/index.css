@@ -202,3 +202,61 @@ body {
   border-color: #00ff88;
 }
 
+.trim-row {
+  display: grid;
+  grid-template-columns: 1fr auto auto auto;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.trim-label {
+  font-size: 0.75rem;
+  color: #9ca3af;
+}
+
+.trim-btn {
+  width: 1.6rem;
+  height: 1.6rem;
+  border: 1px solid #1e1e2e;
+  border-radius: 4px;
+  background: #12121a;
+  color: #00ff88;
+  font: inherit;
+  line-height: 1;
+}
+
+.trim-btn:hover:not(:disabled) {
+  border-color: #00ff88;
+}
+
+.trim-btn:disabled,
+.trim-reset:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.trim-value {
+  min-width: 2.6rem;
+  text-align: center;
+  font-size: 0.75rem;
+  color: #00d4ff;
+}
+
+.trim-reset {
+  width: 100%;
+  margin-top: 0.25rem;
+  padding: 0.35rem 0.5rem;
+  border: 1px solid #1e1e2e;
+  border-radius: 4px;
+  background: #12121a;
+  color: #9ca3af;
+  font: inherit;
+  font-size: 0.7rem;
+  letter-spacing: 0.08em;
+}
+
+.trim-reset:hover:not(:disabled) {
+  border-color: #00ff88;
+  color: #00ff88;
+}
+
