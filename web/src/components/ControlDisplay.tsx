@@ -114,7 +114,7 @@ export function ControlDisplay({
                 <div className="flex justify-center">
                     <div className="key-hint px-4">SPACE</div>
                 </div>
-                <div className="text-center text-[10px] text-gray-600">W/S TAP NUDGE · HOLD FULL · A/D STEP · SPACE BRAKE</div>
+                <div className="text-center text-[10px] text-gray-600">W/S TAP NUDGE · HOLD 50% · DOUBLE-TAP HOLD 100%</div>
 
                 {/* Key hints: camera */}
                 <div className="grid grid-cols-3 gap-1 pt-2">

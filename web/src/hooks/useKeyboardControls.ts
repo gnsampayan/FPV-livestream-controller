@@ -8,14 +8,18 @@ const SERVO_HOLD_DELAY_MS = 350;
 /** Interval between extra servo steps while a servo key stays held. */
 const SERVO_HOLD_INTERVAL_MS = 180;
 
-/** Reduced throttle used for a tap or the start of a hold. */
+/** Reduced throttle used for a quick tap. */
 export const KEYBOARD_NUDGE_THROTTLE = 0.3;
-/** How long W/S must stay down before throttle goes to full. */
-const DRIVE_HOLD_TO_FULL_MS = 250;
+/** Throttle while W or S is held from a single press. */
+export const KEYBOARD_HALF_THROTTLE = 0.5;
+/** How long W/S must stay down before a tap becomes a hold. */
+const DRIVE_HOLD_MS = 200;
 /** Minimum slow pulse so a quick tap still creeps the car a little. */
 const DRIVE_MIN_NUDGE_MS = 150;
+/** Max gap between a release and the next press of the same key to count as a double-tap. */
+const DRIVE_DOUBLE_TAP_MS = 300;
 
-type DriveMode = 'idle' | 'nudge' | 'full';
+type DriveMode = 'idle' | 'nudge' | 'half' | 'full';
 type DriveSign = -1 | 0 | 1;
 
 interface KeyboardState {
@@ -118,8 +122,9 @@ function heldDriveSign(state: KeyboardState): DriveSign {
 
 function throttleFromDrive(mode: DriveMode, sign: DriveSign): number {
   if (mode === 'idle' || sign === 0) return 0;
-  const magnitude = mode === 'full' ? 1 : KEYBOARD_NUDGE_THROTTLE;
-  return sign * magnitude;
+  if (mode === 'full') return sign;
+  if (mode === 'half') return sign * KEYBOARD_HALF_THROTTLE;
+  return sign * KEYBOARD_NUDGE_THROTTLE;
 }
 
 function isKeyboardActive(state: KeyboardState): boolean {
@@ -136,7 +141,9 @@ function isKeyboardActive(state: KeyboardState): boolean {
 
 /**
  * Keyboard input hook:
- *  - W/S tap for a short slow nudge; hold past a short delay for full throttle.
+ *  - W/S tap for a short slow nudge.
+ *  - W/S hold from a single press for half throttle.
+ *  - A second press of the same key, started quickly and held, is full throttle.
  *  - Space brakes.
  *  - A/D step steering by 1/5 of full travel; the commanded angle stays until changed.
  *  - Arrow keys step the camera servos the same way.
@@ -154,8 +161,8 @@ export function useKeyboardControls(enabled: boolean = true): UseKeyboardControl
   const driveHoldTimerRef = useRef<number | null>(null);
   const driveNudgeTimerRef = useRef<number | null>(null);
   const driveStartedAtRef = useRef<number>(0);
-  const forwardPressedAtRef = useRef<number>(0);
-  const backwardPressedAtRef = useRef<number>(0);
+  const lastDriveReleaseAtRef = useRef<Record<Exclude<DriveSign, 0>, number>>({ 1: 0, '-1': 0 });
+  const driveHoldModeBySignRef = useRef<Record<Exclude<DriveSign, 0>, DriveMode>>({ 1: 'half', '-1': 'half' });
 
   const commitKeys = useCallback((updater: (prev: KeyboardState) => KeyboardState) => {
     const next = updater(keysRef.current);
@@ -171,17 +178,6 @@ export function useKeyboardControls(enabled: boolean = true): UseKeyboardControl
     if (holdIntervalTimerRef.current !== null) {
       window.clearInterval(holdIntervalTimerRef.current);
       holdIntervalTimerRef.current = null;
-    }
-  }, []);
-
-  const clearDriveTimers = useCallback(() => {
-    if (driveHoldTimerRef.current !== null) {
-      window.clearTimeout(driveHoldTimerRef.current);
-      driveHoldTimerRef.current = null;
-    }
-    if (driveNudgeTimerRef.current !== null) {
-      window.clearTimeout(driveNudgeTimerRef.current);
-      driveNudgeTimerRef.current = null;
     }
   }, []);
 
@@ -213,6 +209,17 @@ export function useKeyboardControls(enabled: boolean = true): UseKeyboardControl
     }
   }, [clearServoHoldTimers]);
 
+  const clearDriveTimers = useCallback(() => {
+    if (driveHoldTimerRef.current !== null) {
+      window.clearTimeout(driveHoldTimerRef.current);
+      driveHoldTimerRef.current = null;
+    }
+    if (driveNudgeTimerRef.current !== null) {
+      window.clearTimeout(driveNudgeTimerRef.current);
+      driveNudgeTimerRef.current = null;
+    }
+  }, []);
+
   const setDriveOutput = useCallback((mode: DriveMode, sign: DriveSign) => {
     commitKeys((prev) => {
       if (prev.driveMode === mode && prev.driveSign === sign) return prev;
@@ -226,53 +233,40 @@ export function useKeyboardControls(enabled: boolean = true): UseKeyboardControl
     setDriveOutput('idle', 0);
   }, [clearDriveTimers, setDriveOutput]);
 
-  const scheduleHoldToFull = useCallback((sign: DriveSign, delayMs: number) => {
-    if (driveHoldTimerRef.current !== null) {
-      window.clearTimeout(driveHoldTimerRef.current);
-    }
-    driveHoldTimerRef.current = window.setTimeout(() => {
-      driveHoldTimerRef.current = null;
-      const heldSign = heldDriveSign(keysRef.current);
-      if (heldSign !== sign) return;
-      setDriveOutput('full', sign);
-    }, delayMs);
-  }, [setDriveOutput]);
-
-  const beginDrive = useCallback((sign: DriveSign, alreadyHeldMs: number) => {
-    if (sign === 0) {
-      stopDrive();
-      return;
-    }
-
+  const beginDrive = useCallback((sign: Exclude<DriveSign, 0>) => {
     clearDriveTimers();
     const now = Date.now();
-    driveStartedAtRef.current = now - alreadyHeldMs;
-
-    if (alreadyHeldMs >= DRIVE_HOLD_TO_FULL_MS) {
-      setDriveOutput('full', sign);
-      return;
-    }
-
+    const lastRelease = lastDriveReleaseAtRef.current[sign];
+    const isDoubleTap = lastRelease !== 0 && now - lastRelease <= DRIVE_DOUBLE_TAP_MS;
+    const holdMode: DriveMode = isDoubleTap ? 'full' : 'half';
+    driveHoldModeBySignRef.current[sign] = holdMode;
+    driveStartedAtRef.current = now;
     setDriveOutput('nudge', sign);
-    scheduleHoldToFull(sign, DRIVE_HOLD_TO_FULL_MS - alreadyHeldMs);
-  }, [clearDriveTimers, scheduleHoldToFull, setDriveOutput, stopDrive]);
+    driveHoldTimerRef.current = window.setTimeout(() => {
+      driveHoldTimerRef.current = null;
+      if (heldDriveSign(keysRef.current) !== sign) return;
+      setDriveOutput(holdMode, sign);
+    }, DRIVE_HOLD_MS);
+  }, [clearDriveTimers, setDriveOutput]);
 
-  const finishDriveRelease = useCallback((releasedSign: DriveSign) => {
+  const finishDriveRelease = useCallback((releasedSign: Exclude<DriveSign, 0>) => {
+    lastDriveReleaseAtRef.current[releasedSign] = Date.now();
     const remainingSign = heldDriveSign(keysRef.current);
     if (remainingSign !== 0) {
-      const pressedAt = remainingSign === 1 ? forwardPressedAtRef.current : backwardPressedAtRef.current;
-      beginDrive(remainingSign, Math.max(0, Date.now() - pressedAt));
+      const elapsed = driveStartedAtRef.current === 0 ? DRIVE_HOLD_MS : Date.now() - driveStartedAtRef.current;
+      const mode = elapsed >= DRIVE_HOLD_MS ? driveHoldModeBySignRef.current[remainingSign] : 'nudge';
+      setDriveOutput(mode, remainingSign);
       return;
     }
 
     const current = keysRef.current;
-    if (current.driveMode === 'full' || current.driveSign !== releasedSign) {
+    if (current.driveMode !== 'nudge' || current.driveSign !== releasedSign) {
       stopDrive();
       return;
     }
 
     const elapsed = driveStartedAtRef.current === 0 ? DRIVE_MIN_NUDGE_MS : Date.now() - driveStartedAtRef.current;
-    if (current.driveMode === 'nudge' && elapsed < DRIVE_MIN_NUDGE_MS) {
+    if (elapsed < DRIVE_MIN_NUDGE_MS) {
       if (driveHoldTimerRef.current !== null) {
         window.clearTimeout(driveHoldTimerRef.current);
         driveHoldTimerRef.current = null;
@@ -294,8 +288,8 @@ export function useKeyboardControls(enabled: boolean = true): UseKeyboardControl
     clearServoHoldTimers();
     clearDriveTimers();
     driveStartedAtRef.current = 0;
-    forwardPressedAtRef.current = 0;
-    backwardPressedAtRef.current = 0;
+    lastDriveReleaseAtRef.current = { 1: 0, '-1': 0 };
+    driveHoldModeBySignRef.current = { 1: 'half', '-1': 'half' };
     keysRef.current = EMPTY_STATE;
     setKeys(EMPTY_STATE);
   }, [clearDriveTimers, clearServoHoldTimers]);
@@ -322,22 +316,16 @@ export function useKeyboardControls(enabled: boolean = true): UseKeyboardControl
 
     if (event.repeat) return;
 
-    if (isDriveKey(key)) {
-      const now = Date.now();
-      if (key === 'w') forwardPressedAtRef.current = now;
-      if (key === 's') backwardPressedAtRef.current = now;
-    }
-
     commitKeys((prev) => applyHoldKey(prev, key, true));
 
     if (isDriveKey(key)) {
-      const nextSign = key === 'w' ? 1 : -1;
+      const nextSign: Exclude<DriveSign, 0> = key === 'w' ? 1 : -1;
       const otherHeld = key === 'w' ? keysRef.current.backward : keysRef.current.forward;
       if (otherHeld) {
         stopDrive();
         return;
       }
-      beginDrive(nextSign, 0);
+      beginDrive(nextSign);
     }
   }, [beginDrive, commitKeys, enabled, startServoHoldRepeat, stopDrive]);
 
