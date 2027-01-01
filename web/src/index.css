@@ -123,9 +123,24 @@ body {
 
 /* Joystick zone styling */
 .joystick-zone {
-  background: radial-gradient(circle at center, rgba(0, 255, 136, 0.05) 0%, transparent 70%);
-  border: 1px dashed rgba(0, 255, 136, 0.2);
+  background: radial-gradient(circle at center, rgba(0, 255, 136, 0.08) 0%, transparent 70%);
+  border: 1px dashed rgba(0, 255, 136, 0.4);
   border-radius: 50%;
+  touch-action: none;
+}
+
+.joystick-idle-hint {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  font-family: 'Orbitron', sans-serif;
+  font-size: 10px;
+  letter-spacing: 0.12em;
+  color: rgba(0, 255, 136, 0.45);
+  z-index: 1;
 }
 
 /* Panel styling */

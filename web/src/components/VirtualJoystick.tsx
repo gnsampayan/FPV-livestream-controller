@@ -45,11 +45,10 @@ export function VirtualJoystick({ onMove, onEnd, mode, disabled = false }: Virtu
 
         const manager = nipplejs.create({
             zone: containerRef.current,
-            mode: 'static',
-            position: { left: '50%', top: '50%' },
+            // First touch becomes the stick center; deflection is measured from there.
+            mode: 'dynamic',
             color: disabled ? '#666' : '#00ff88',
             size: JOYSTICK_RADIUS * 2,
-            restOpacity: 0.5,
             fadeTime: 100
         });
 
@@ -65,11 +64,14 @@ export function VirtualJoystick({ onMove, onEnd, mode, disabled = false }: Virtu
     }, [handleMove, handleEnd, handleStart, disabled]);
 
     return (
-        <div className="relative">
+        <div className="relative w-32 h-32">
             <div
                 ref={containerRef}
                 className={`joystick-zone w-32 h-32 relative touch-none ${disabled ? 'opacity-50' : ''}`}
             />
+            {!isActive && (
+                <span className="joystick-idle-hint">TOUCH</span>
+            )}
 
             <div className="absolute -bottom-6 left-1/2 -translate-x-1/2 text-xs text-gray-500 hud-text whitespace-nowrap">
                 {mode === 'drive' ? 'DRIVE' : 'CAMERA'}
